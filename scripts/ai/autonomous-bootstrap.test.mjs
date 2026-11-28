@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -20,7 +20,12 @@ function initRepo(prefix) {
   git(root, ['add', 'seed.txt'])
   git(root, ['commit', '-m', 'base'])
   git(root, ['branch', '-M', 'main'])
+  mkdirSync(worktreesRootFor(root))
   return root
+}
+
+function worktreesRootFor(root) {
+  return `${root}-approved-worktrees`
 }
 
 function writeInputs(root, taskId, extra = {}) {
@@ -48,10 +53,10 @@ function writeInputs(root, taskId, extra = {}) {
 }
 
 function targetFor(root, taskId) {
-  return resolve(root, '.agent-worktrees', taskId)
+  return resolve(worktreesRootFor(root), 'APP-ORANGEFAMILY', taskId)
 }
 
-function runPrepare(root, prompt, contract) {
+function runPrepare(root, prompt, contract, worktreesRoot = worktreesRootFor(root)) {
   return spawnSync(process.execPath, [
     bootstrap,
     '--prompt-file', prompt,
@@ -64,6 +69,7 @@ function runPrepare(root, prompt, contract) {
       ...process.env,
       NODE_ENV: 'test',
       AUTONOMOUS_BOOTSTRAP_TEST_MODE: '1',
+      ORANGE_WORKTREES_ROOT: worktreesRoot,
     },
   })
 }
@@ -75,6 +81,7 @@ function cleanup(root, taskId) {
     spawnSync('git', ['branch', '-D', `agent/${taskId}`], { cwd: root, stdio: 'ignore' })
   }
   rmSync(target, { recursive: true, force: true })
+  rmSync(worktreesRootFor(root), { recursive: true, force: true })
   rmSync(root, { recursive: true, force: true })
 }
 
@@ -87,7 +94,8 @@ test('protected bootstrap creates deterministic isolated worktree', () => {
     const result = runPrepare(root, prompt, contract)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(existsSync(target), true)
-    assert.equal(target.startsWith(resolve(root, '.agent-worktrees')), true)
+    assert.equal(target.startsWith(resolve(worktreesRootFor(root), 'APP-ORANGEFAMILY')), true)
+    assert.equal(resolve(realpathSync(target)), resolve(target))
     assert.equal(git(target, ['branch', '--show-current']), `agent/${taskId}`)
     assert.equal(git(target, ['rev-parse', 'HEAD']), baseSha)
     assert.equal(readFileSync(join(target, '.agent-runtime', taskId, 'prompt.md'), 'utf8'), readFileSync(prompt, 'utf8'))
@@ -98,6 +106,55 @@ test('protected bootstrap creates deterministic isolated worktree', () => {
     assert.match(result.stdout, /"status":"PREPARED"/)
   } finally {
     cleanup(root, taskId)
+  }
+})
+
+test('protected bootstrap rejects a missing approved root and a root inside the source repository', () => {
+  const taskId = 'bootstrap-root-check'
+  const root = initRepo('autonomous-bootstrap-root-')
+  const target = targetFor(root, taskId)
+  try {
+    const { prompt, contract } = writeInputs(root, taskId)
+    const missingRoot = runPrepare(root, prompt, contract, '')
+    assert.equal(missingRoot.status, 3)
+    assert.match(missingRoot.stderr, /ORANGE_WORKTREES_ROOT must be an approved absolute existing directory/)
+    const insideRoot = join(root, 'unsafe-worktrees')
+    mkdirSync(insideRoot)
+    const inside = runPrepare(root, prompt, contract, insideRoot)
+    assert.equal(inside.status, 3)
+    assert.match(inside.stderr, /must be outside the source repository/)
+    assert.equal(existsSync(target), false)
+    assert.equal(git(root, ['branch', '--list', `agent/${taskId}`]), '')
+  } finally {
+    cleanup(root, taskId)
+  }
+})
+
+test('protected bootstrap rejects project junctions escaping the approved worktrees root', (context) => {
+  const taskId = 'bootstrap-junction-check'
+  const root = initRepo('autonomous-bootstrap-junction-')
+  const target = targetFor(root, taskId)
+  const projectRoot = dirname(target)
+  const redirected = mkdtempSync(join(tmpdir(), 'autonomous-bootstrap-redirect-'))
+  try {
+    const { prompt, contract } = writeInputs(root, taskId)
+    try {
+      symlinkSync(redirected, projectRoot, 'junction')
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) throw error
+      context.skip('junction creation is unavailable in this Windows environment')
+      return
+    }
+    const result = runPrepare(root, prompt, contract)
+    assert.equal(result.status, 3)
+    assert.match(result.stderr, /Project worktree directory must be a real directory/)
+    assert.equal(existsSync(target), false)
+    assert.deepEqual(readdirSync(redirected), [])
+    assert.equal(git(root, ['branch', '--list', `agent/${taskId}`]), '')
+  } finally {
+    if (existsSync(projectRoot)) unlinkSync(projectRoot)
+    cleanup(root, taskId)
+    rmSync(redirected, { recursive: true, force: true })
   }
 })
 

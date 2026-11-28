@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 function parseArgs(argv) {
@@ -59,6 +59,46 @@ function assertSha(value, label) {
   }
 }
 
+function pathExists(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+function within(parent, candidate) {
+  const rel = relative(parent, candidate)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+function assertApprovedDirectory(path, root, sourceRoot, label) {
+  const entry = lstatSync(path)
+  if (entry.isSymbolicLink() || !entry.isDirectory()) throw new Error(`${label} must be a real directory, not a symlink or junction`)
+  const effective = realpathSync(path)
+  const source = realpathSync(sourceRoot)
+  if (!within(root, effective) || within(source, effective)) {
+    throw new Error(`${label} resolves outside the approved worktrees root or inside the source repository`)
+  }
+  return effective
+}
+
+function resolveWorktreeTarget(sourceRoot, taskId) {
+  const configuredRoot = process.env.ORANGE_WORKTREES_ROOT
+  if (!configuredRoot || !isAbsolute(configuredRoot)) {
+    throw new Error('ORANGE_WORKTREES_ROOT must be an approved absolute existing directory')
+  }
+  const worktreesRoot = realpathSync(configuredRoot)
+  if (!statSync(worktreesRoot).isDirectory()) throw new Error('ORANGE_WORKTREES_ROOT must be a directory')
+  const source = realpathSync(sourceRoot)
+  if (within(source, worktreesRoot)) throw new Error('ORANGE_WORKTREES_ROOT must be outside the source repository')
+  const projectRoot = join(worktreesRoot, 'APP-ORANGEFAMILY')
+  if (pathExists(projectRoot)) assertApprovedDirectory(projectRoot, worktreesRoot, source, 'Project worktree directory')
+  return { worktreesRoot, projectRoot, target: join(projectRoot, taskId) }
+}
+
 function assertRepoRoot(path, label) {
   if (!existsSync(path)) throw new Error(`${label} source repository does not exist: ${path}`)
   const actual = resolve(String(git(path, ['rev-parse', '--show-toplevel']).stdout).trim())
@@ -70,7 +110,7 @@ function assertCleanTracked(path, label) {
   if (status) throw new Error(`${label} has tracked changes; refusing autonomous bootstrap`)
 }
 
-function assertSourceState({ sourceRoot, baseRef, baseSha, workingBranch, target, label, taskId }) {
+function assertSourceState({ sourceRoot, baseRef, baseSha, workingBranch, target, worktreesRoot, label, taskId }) {
   assertRepoRoot(sourceRoot, label)
   assertSha(baseSha, `${label}.base_sha`)
 
@@ -91,9 +131,9 @@ function assertSourceState({ sourceRoot, baseRef, baseSha, workingBranch, target
 
   assertCleanTracked(sourceRoot, label)
 
-  const expectedTarget = resolve(sourceRoot, '.agent-worktrees', taskId)
+  const expectedTarget = resolve(worktreesRoot, 'APP-ORANGEFAMILY', taskId)
   if (resolve(target) !== expectedTarget) throw new Error(`${label} target must be ${expectedTarget}`)
-  if (existsSync(target)) throw new Error(`${label} target already exists: ${target}`)
+  if (pathExists(target)) throw new Error(`${label} target already exists: ${target}`)
 
   const branchExists = git(sourceRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${workingBranch}`], true)
   if (branchExists.status === 0) throw new Error(`${label} branch already exists: ${workingBranch}`)
@@ -134,11 +174,13 @@ try {
   }
   if (!existsSync(promptPath)) throw new Error(`prompt file not found: ${promptPath}`)
 
-  const primaryTarget = resolve(root, '.agent-worktrees', contract.task_id)
+  const worktreeTarget = resolveWorktreeTarget(root, contract.task_id)
+  const primaryTarget = worktreeTarget.target
   const entry = {
     label: 'primary repository',
     sourceRoot: root,
     target: primaryTarget,
+    worktreesRoot: worktreeTarget.worktreesRoot,
     baseRef: contract.base_ref,
     baseSha: contract.base_sha,
     workingBranch: contract.working_branch,
@@ -146,10 +188,17 @@ try {
 
   assertSourceState({ ...entry, taskId: contract.task_id })
 
+  if (!pathExists(worktreeTarget.projectRoot)) mkdirSync(worktreeTarget.projectRoot)
+  assertApprovedDirectory(worktreeTarget.projectRoot, worktreeTarget.worktreesRoot, root, 'Project worktree directory')
+  if (pathExists(primaryTarget)) throw new Error(`primary repository target already exists: ${primaryTarget}`)
+
   const worktree = git(root, ['worktree', 'add', primaryTarget, '-b', contract.working_branch, contract.base_sha], true)
   if (worktree.status !== 0) {
     throw new Error(`failed to create primary repository worktree: ${String(worktree.stderr || '').trim()}`)
   }
+  const effectiveWorktree = assertApprovedDirectory(primaryTarget, worktreeTarget.worktreesRoot, root, 'Created worktree')
+  const actualGitRoot = realpathSync(resolve(String(git(primaryTarget, ['rev-parse', '--show-toplevel']).stdout).trim()))
+  if (actualGitRoot !== effectiveWorktree) throw new Error('created worktree Git root does not match its effective path')
   created.push(entry)
 
   const targetRuntime = join(primaryTarget, '.agent-runtime', contract.task_id)

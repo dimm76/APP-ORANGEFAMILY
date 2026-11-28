@@ -7,6 +7,8 @@ description: Build and validate task preflight facts, boundaries, checks, author
 
 Read the relevant `docs/` and current code, record objective, allowed paths, acceptance criteria, boundaries, risks, required checks, and human steps. Stop on missing functional, architectural, permission, ownership, schema, or security decisions.
 
+Use the installed global `git-lifecycle` skill for generic Git preflight, isolation, identity/signature, delivery, continuity, integration and closeout. This skill remains the OrangeFamily Task Contract adapter: effective authority is the intersection of the requested scope, the authorized lifecycle profile, `allowed_paths`, `authorized_operations`, and project gates. A global profile never adds project permissions.
+
 Before work starts, identify `base_ref`, immutable `base_sha`, `working_branch`,
 `allowed_paths`, `authorized_operations`, any `authorized_repositories`,
 `interactive_human_steps`, `hard_stop_conditions`, `required_checks`, and

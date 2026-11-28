@@ -5,6 +5,8 @@ description: Route complex implementation requests into the supervised autonomou
 
 # Autonomous task
 
+Use the installed global `git-lifecycle` skill for generic Git preflight, isolation, identity/signature, delivery, continuity, integration and closeout. The OrangeFamily Task Contract, allowed paths, authorized operations and gates remain the project adapter; effective authority is their intersection with the requested lifecycle profile.
+
 Use this skill when the current user request clearly needs supervised end-to-end execution rather than a normal single Codex turn.
 
 ## Semantic trigger
@@ -48,7 +50,7 @@ Routing a request into this autonomous workflow authorizes only the reversible l
 - read repository documentation/code and Git state;
 - write `.agent-runtime/<task-id>/prompt.md` and `task-contract.json`;
 - invoke the repository-owned bootstrap;
-- let that bootstrap create an isolated `.agent-worktrees/<task-id>` worktree inside the current checkout and an `agent/<task-id>` branch;
+- let that bootstrap create an isolated worktree under `<ORANGE_WORKTREES_ROOT>/APP-ORANGEFAMILY/<task-id>` and an `agent/<task-id>` branch;
 - execute deterministic local checks and in-scope recovery through the supervisor.
 
 It does not implicitly authorize:
@@ -104,6 +106,8 @@ Preserve the user's active checkout. Never discard, stash, clean, reset, overwri
 
 The protected bootstrap requires the source checkout to have no tracked modifications. Ignored/untracked files outside the runtime do not authorize reading or modifying them.
 
+Before bootstrap, `ORANGE_WORKTREES_ROOT` must resolve to an existing approved absolute directory outside the source repository. The bootstrap validates the effective project/worktree paths against that root and rejects project symlinks or junctions. It creates future worktrees there; it does not move existing worktrees. Do not hardcode a personal absolute path in the repository.
+
 Use the current named source branch as `base_ref` and its exact HEAD as `base_sha`. For normal OrangeFamily work this will usually be the synchronized local `main`; when validating an entrypoint feature before integration it may be that clean feature branch instead.
 
 Never set `main` as `working_branch`.
@@ -130,7 +134,7 @@ node .codex/autonomous-bootstrap.mjs `
   --contract .agent-runtime/<task-id>/task-contract.json
 ```
 
-The bootstrap validates repository root, immutable base SHA, clean tracked source, task id, branch name, scope prerequisites and deterministic target path. It then creates the isolated worktree/agent branch, copies runtime inputs and launches `scripts/ai/autonomous-run.mjs`.
+The bootstrap validates repository root, immutable base SHA, clean tracked source, task id, branch name, scope prerequisites and the configured worktree target. It then creates the isolated worktree/agent branch under the approved root, copies runtime inputs and launches `scripts/ai/autonomous-run.mjs`.
 
 After launch, do not start a second independent implementation thread. The external supervisor owns continuity and must preserve/resume its Codex thread until a terminal state.
 
@@ -140,5 +144,7 @@ After launch, do not start a second independent implementation thread. The exter
 - `HARD_STOP`: return the exact missing human decision/authorization or concrete risk with evidence.
 - Operational limits/recovery exhaustion: report the supervisor's latest state/evidence; do not silently fall back to ordinary one-turn execution.
 - Never reinterpret `CONTINUE` as completion.
+
+`COMPLETE` means the contract's accepted implementation and gates are satisfied. It does not mean PR integration, production deployment, release, or full development closure; those remain separate, explicitly authorized lifecycle operations.
 
 The entry turn must remain attached to the bootstrap/supervisor invocation until terminal. Do not tell the user to manually run the bootstrap or `npm run agent:run`.
