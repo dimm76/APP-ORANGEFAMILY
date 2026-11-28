@@ -105,6 +105,20 @@ function assertRepoRoot(path, label) {
   if (actual !== resolve(path)) throw new Error(`${label} is not a Git root: ${path}`)
 }
 
+function samePhysicalDirectory(left, right) {
+  const leftPath = resolve(left)
+  const rightPath = resolve(right)
+  if (leftPath === rightPath) return true
+
+  const leftStat = statSync(leftPath, { bigint: true })
+  const rightStat = statSync(rightPath, { bigint: true })
+  return leftStat.isDirectory()
+    && rightStat.isDirectory()
+    && leftStat.dev === rightStat.dev
+    && leftStat.ino !== 0n
+    && leftStat.ino === rightStat.ino
+}
+
 function assertCleanTracked(path, label) {
   const status = String(git(path, ['status', '--porcelain=v1', '--untracked-files=no']).stdout).trim()
   if (status) throw new Error(`${label} has tracked changes; refusing autonomous bootstrap`)
@@ -199,7 +213,7 @@ try {
   created.push(entry)
   const effectiveWorktree = assertApprovedDirectory(primaryTarget, worktreeTarget.worktreesRoot, root, 'Created worktree')
   const actualGitRoot = realpathSync(resolve(String(git(primaryTarget, ['rev-parse', '--show-toplevel']).stdout).trim()))
-  if (actualGitRoot !== effectiveWorktree) throw new Error('created worktree Git root does not match its effective path')
+  if (!samePhysicalDirectory(actualGitRoot, effectiveWorktree)) throw new Error('created worktree Git root does not match its effective path')
 
   if (process.env.NODE_ENV === 'test' && process.env.AUTONOMOUS_BOOTSTRAP_TEST_MODE === '1'
     && process.env.AUTONOMOUS_BOOTSTRAP_TEST_FAIL_AFTER_WORKTREE === '1') {

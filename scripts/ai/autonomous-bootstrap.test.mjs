@@ -110,6 +110,37 @@ test('protected bootstrap creates deterministic isolated worktree', () => {
   }
 })
 
+test('protected bootstrap accepts Windows casing variants for the same physical worktrees root', (context) => {
+  if (process.platform !== 'win32') {
+    context.skip('Windows path casing semantics only')
+    return
+  }
+
+  const taskId = 'bootstrap-windows-path-case'
+  const root = initRepo('autonomous-bootstrap-windows-case-')
+  const target = targetFor(root, taskId)
+  try {
+    const { prompt, contract, baseSha } = writeInputs(root, taskId)
+    const approvedRoot = worktreesRootFor(root)
+    const caseVariant = [...approvedRoot].map((character) => {
+      if (character >= 'a' && character <= 'z') return character.toUpperCase()
+      if (character >= 'A' && character <= 'Z') return character.toLowerCase()
+      return character
+    }).join('')
+
+    assert.notEqual(caseVariant, approvedRoot)
+    const result = runPrepare(root, prompt, contract, caseVariant)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(existsSync(target), true)
+    assert.equal(git(target, ['branch', '--show-current']), `agent/${taskId}`)
+    assert.equal(git(target, ['rev-parse', 'HEAD']), baseSha)
+    assert.match(result.stdout, /"status":"PREPARED"/)
+  } finally {
+    cleanup(root, taskId)
+  }
+})
+
 test('bootstrap preserves worktree and branch after a post-creation failure', () => {
   const taskId = 'bootstrap-preserve-failure'
   const root = initRepo('autonomous-bootstrap-preserve-')
