@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -196,10 +196,16 @@ try {
   if (worktree.status !== 0) {
     throw new Error(`failed to create primary repository worktree: ${String(worktree.stderr || '').trim()}`)
   }
+  created.push(entry)
   const effectiveWorktree = assertApprovedDirectory(primaryTarget, worktreeTarget.worktreesRoot, root, 'Created worktree')
   const actualGitRoot = realpathSync(resolve(String(git(primaryTarget, ['rev-parse', '--show-toplevel']).stdout).trim()))
   if (actualGitRoot !== effectiveWorktree) throw new Error('created worktree Git root does not match its effective path')
-  created.push(entry)
+
+  if (process.env.NODE_ENV === 'test' && process.env.AUTONOMOUS_BOOTSTRAP_TEST_MODE === '1'
+    && process.env.AUTONOMOUS_BOOTSTRAP_TEST_FAIL_AFTER_WORKTREE === '1') {
+    writeFileSync(join(primaryTarget, 'bootstrap-recovery-test.txt'), 'preserve this work\n', 'utf8')
+    throw new Error('injected failure after worktree creation')
+  }
 
   const targetRuntime = join(primaryTarget, '.agent-runtime', contract.task_id)
   mkdirSync(targetRuntime, { recursive: true })
@@ -245,9 +251,23 @@ try {
   process.exit(status)
 } catch (error) {
   for (const entry of created.reverse()) {
-    git(entry.sourceRoot, ['worktree', 'remove', '--force', entry.target], true)
-    git(entry.sourceRoot, ['branch', '-D', entry.workingBranch], true)
-    if (existsSync(entry.target)) rmSync(entry.target, { recursive: true, force: true })
+    const status = git(entry.target, ['status', '--porcelain=v1', '--untracked-files=all'], true)
+    const head = git(entry.target, ['rev-parse', 'HEAD'], true)
+    const unique = git(entry.target, ['rev-list', '--count', `${entry.baseSha}..HEAD`], true)
+    const worktrees = git(entry.sourceRoot, ['worktree', 'list', '--porcelain'], true)
+    const expectedPath = resolve(entry.target).replace(/\\/g, '/').toLowerCase()
+    const registered = worktrees.status === 0 && String(worktrees.stdout).split(/\r?\n/)
+      .some(line => line.startsWith('worktree ') && line.slice('worktree '.length).replace(/\\/g, '/').toLowerCase() === expectedPath)
+    console.error(JSON.stringify({
+      recovery: 'PRESERVED',
+      worktree: entry.target,
+      branch: entry.workingBranch,
+      registration: worktrees.status === 0 ? (registered ? 'VERIFIED' : 'NOT_REGISTERED') : 'NOT_VERIFIED',
+      head: head.status === 0 ? String(head.stdout).trim() : 'NOT_VERIFIED',
+      unique_commits: unique.status === 0 ? Number(String(unique.stdout).trim()) : 'NOT_VERIFIED',
+      working_tree: status.status === 0 ? String(status.stdout).trim() || 'CLEAN' : 'NOT_VERIFIED',
+      cleanup: 'No worktree, branch, or files were removed.',
+    }))
   }
   fail('autonomous_bootstrap_failed', error.message)
 }

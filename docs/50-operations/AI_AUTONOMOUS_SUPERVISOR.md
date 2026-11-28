@@ -39,6 +39,19 @@ La clasificación de una tarea como compleja no amplía permisos. El bootstrap a
 
 `SUPERVISED AUTONOMOUS RUN` y `AUTO_CONTINUE` son prompts internos de una ejecución ya supervisada y nunca deben abrir otro bootstrap.
 
+Si el bootstrap falla después de crear el worktree, conserva el worktree y la
+rama y comunica su ruta, rama, SHA, commits únicos, registro y estado local para
+recuperación. No retira automáticamente recursos cuyo estado no pueda
+verificarse.
+
+Compatibilidad con el sandbox real de Codex: **NOT VERIFIED**. El 28-11-2026,
+Codex CLI 0.160.0 intentó ejecutar el bootstrap en un repositorio desechable
+bajo `workspace-write`, con el destino externo a la raíz autorizada y sin
+`--add-dir` ni bypass. La política de ejecución rechazó la creación del proceso
+antes de iniciarlo; no hubo código de salida ni lanzamiento del supervisor. La
+evidencia no permite distinguir si el rechazo provino del sandbox de Windows o
+de otra regla de ejecución. No se ampliaron permisos.
+
 ## Lanzamiento
 
 Antes del bootstrap, configurar `ORANGE_WORKTREES_ROOT` con la ruta absoluta

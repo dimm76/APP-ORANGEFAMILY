@@ -56,7 +56,7 @@ function targetFor(root, taskId) {
   return resolve(worktreesRootFor(root), 'APP-ORANGEFAMILY', taskId)
 }
 
-function runPrepare(root, prompt, contract, worktreesRoot = worktreesRootFor(root)) {
+function runPrepare(root, prompt, contract, worktreesRoot = worktreesRootFor(root), extraEnv = {}) {
   return spawnSync(process.execPath, [
     bootstrap,
     '--prompt-file', prompt,
@@ -70,6 +70,7 @@ function runPrepare(root, prompt, contract, worktreesRoot = worktreesRootFor(roo
       NODE_ENV: 'test',
       AUTONOMOUS_BOOTSTRAP_TEST_MODE: '1',
       ORANGE_WORKTREES_ROOT: worktreesRoot,
+      ...extraEnv,
     },
   })
 }
@@ -104,6 +105,41 @@ test('protected bootstrap creates deterministic isolated worktree', () => {
       JSON.parse(readFileSync(contract, 'utf8')),
     )
     assert.match(result.stdout, /"status":"PREPARED"/)
+  } finally {
+    cleanup(root, taskId)
+  }
+})
+
+test('bootstrap preserves worktree and branch after a post-creation failure', () => {
+  const taskId = 'bootstrap-preserve-failure'
+  const root = initRepo('autonomous-bootstrap-preserve-')
+  const target = targetFor(root, taskId)
+  try {
+    const { prompt, contract, baseSha } = writeInputs(root, taskId)
+    const result = runPrepare(root, prompt, contract, worktreesRootFor(root), {
+      AUTONOMOUS_BOOTSTRAP_TEST_FAIL_AFTER_WORKTREE: '1',
+    })
+
+    assert.equal(result.status, 3)
+    assert.match(result.stderr, /injected failure after worktree creation/)
+    assert.equal(existsSync(target), true)
+    assert.equal(readFileSync(join(target, 'bootstrap-recovery-test.txt'), 'utf8'), 'preserve this work\n')
+    assert.equal(git(target, ['branch', '--show-current']), `agent/${taskId}`)
+    assert.equal(git(target, ['rev-parse', 'HEAD']), baseSha)
+    assert.match(git(target, ['status', '--porcelain=v1', '--untracked-files=all']), /bootstrap-recovery-test\.txt/)
+    assert.match(git(root, ['worktree', 'list', '--porcelain']), new RegExp(`branch refs/heads/agent/${taskId}`))
+
+    const recovery = result.stderr.split(/\r?\n/).map(line => {
+      try { return JSON.parse(line) } catch { return null }
+    }).find(value => value?.recovery === 'PRESERVED')
+    assert.ok(recovery, result.stderr)
+    assert.equal(recovery.worktree, target)
+    assert.equal(recovery.branch, `agent/${taskId}`)
+    assert.equal(recovery.registration, 'VERIFIED')
+    assert.equal(recovery.head, baseSha)
+    assert.match(recovery.working_tree, /bootstrap-recovery-test\.txt/)
+    assert.match(recovery.cleanup, /No worktree, branch, or files were removed/)
+    assert.match(git(root, ['branch', '--list', `agent/${taskId}`]), /agent\/bootstrap-preserve-failure/)
   } finally {
     cleanup(root, taskId)
   }
