@@ -33,13 +33,34 @@ La continuidad real la impone este proceso externo. El agente `.codex/agents/sup
 
 Una petición de implementación semánticamente compleja se enruta mediante `AGENTS.md` a `.agents/skills/autonomous-task/SKILL.md`. No requiere palabras mágicas ni delimitadores `START`/`END`.
 
-El turno inicial actúa únicamente como Lead/bootstrap: revisa documentación y código, hace preflight, usa la rama fuente actual como `base_ref` y su HEAD exacto como `base_sha`, genera `prompt.md` y `task-contract.json` en `.agent-runtime/<task-id>/` y ejecuta `.codex/autonomous-bootstrap.mjs`. Ese bootstrap protegido valida repositorio, base SHA, estado tracked, task id y rama `agent/<task-id>`; después crea un worktree aislado bajo `.agent-worktrees/<task-id>` dentro del checkout fuente —manteniéndolo dentro de la raíz `workspace-write` heredada—, copia los inputs runtime y lanza `scripts/ai/autonomous-run.mjs`.
+El turno inicial actúa únicamente como Lead/bootstrap: revisa documentación y código, hace preflight, usa la rama fuente actual como `base_ref` y su HEAD exacto como `base_sha`, genera `prompt.md` y `task-contract.json` en `.agent-runtime/<task-id>/` y ejecuta `.codex/autonomous-bootstrap.mjs`. Ese bootstrap protegido valida repositorio, base SHA, estado tracked, task id, rama `agent/<task-id>` y `ORANGE_WORKTREES_ROOT`; después crea el worktree futuro en `<ORANGE_WORKTREES_ROOT>/APP-ORANGEFAMILY/<task-id>`, copia los inputs runtime y lanza `scripts/ai/autonomous-run.mjs`. La raíz debe ser un directorio existente, absoluto, aprobado y externo al repositorio; se validan rutas efectivas y se rechazan redirecciones de symlink/junction. No se mueven worktrees existentes.
 
 La clasificación de una tarea como compleja no amplía permisos. El bootstrap automático es single-repository; una tarea que requiera otro repositorio debe detenerse para una autorización/preparación multi-repo explícita. El supervisor general conserva su soporte multi-repositorio declarado en `authorized_repositories`.
 
 `SUPERVISED AUTONOMOUS RUN` y `AUTO_CONTINUE` son prompts internos de una ejecución ya supervisada y nunca deben abrir otro bootstrap.
 
+Si el bootstrap falla después de crear el worktree, conserva el worktree y la
+rama y comunica su ruta, rama, SHA, commits únicos, registro y estado local para
+recuperación. No retira automáticamente recursos cuyo estado no pueda
+verificarse.
+
+Compatibilidad con el sandbox real de Codex: **NOT VERIFIED**. El 28-11-2026,
+Codex CLI 0.160.0 intentó ejecutar el bootstrap en un repositorio desechable
+bajo `workspace-write`, con el destino externo a la raíz autorizada y sin
+`--add-dir` ni bypass. La política de ejecución rechazó la creación del proceso
+antes de iniciarlo; no hubo código de salida ni lanzamiento del supervisor. La
+evidencia no permite distinguir si el rechazo provino del sandbox de Windows o
+de otra regla de ejecución. No se ampliaron permisos.
+
 ## Lanzamiento
+
+Antes del bootstrap, configurar `ORANGE_WORKTREES_ROOT` con la ruta absoluta
+aprobada existente que representa `<DEV>/worktrees`; no codificar una ruta
+personal en los archivos versionados. Por ejemplo, en PowerShell:
+
+```powershell
+$env:ORANGE_WORKTREES_ROOT = "<approved-absolute-DEV-worktrees-root>"
+```
 
 Para uso manual o diagnóstico, preparar fuera de Git, normalmente bajo `.agent-runtime/<task-id>/`:
 
@@ -71,6 +92,8 @@ El repositorio primario debe declarar:
 - operaciones autorizadas.
 
 `main` es la rama productiva de OrangeFamily y no puede utilizarse como `working_branch` en modo unattended.
+
+La skill global `git-lifecycle` cubre el ciclo Git transversal. Task Contract, scope, `authorized_operations` y gates mantienen la política particular; su intersección con el perfil autorizado define las operaciones efectivas. Ningún perfil global autoriza por sí solo `main`, producción, despliegue o migraciones.
 
 OrangeFamily no tiene actualmente un staging operativo. No se introduce una rama o flujo de staging artificial para este supervisor.
 
@@ -137,7 +160,7 @@ Aunque aparezcan en `authorized_operations`, el supervisor rechaza dentro del lo
 - escritura o migración de base de datos de producción;
 - operaciones VPS productivas.
 
-Estas acciones se realizan fuera del loop después de COMPLETE mediante el flujo interactivo expresamente autorizado.
+Estas acciones se realizan fuera del loop, después de COMPLETE, mediante el flujo expresamente autorizado. `COMPLETE` solo confirma aceptación del Task Contract y sus gates; no significa integración, despliegue, release ni cierre completo del desarrollo.
 
 ## Economía de contexto
 

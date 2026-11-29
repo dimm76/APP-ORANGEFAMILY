@@ -16,7 +16,7 @@ function runSupervisor(dir, mode, extraArgs = [], extraContract = {}, options = 
   const state = join(dir, 'fake-state.txt')
   const argvPath = join(dir, 'fake-argv.json')
   writeFileSync(prompt, 'Complete the deterministic fake task.')
-  const branch = execFileSync('git', ['branch', '--show-current'], { cwd: process.cwd(), encoding: 'utf8' }).trim()
+  const branch = execFileSync('git', ['branch', '--show-current'], { cwd: process.cwd(), encoding: 'utf8' }).trim() || 'agent/test-detached-checkout'
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf8' }).trim()
   writeFileSync(contract, JSON.stringify({
     task_id: taskId,
@@ -47,6 +47,8 @@ function runSupervisor(dir, mode, extraArgs = [], extraContract = {}, options = 
       NODE_ENV: 'test',
       AUTONOMOUS_RUN_TEST_MODE: '1',
       AUTONOMOUS_RUN_TEST_ALLOW_PROTECTED_BRANCH: options.allowProtectedBranch === false ? '0' : '1',
+      AUTONOMOUS_RUN_TEST_ALLOW_DETACHED_BRANCH: '1',
+      AUTONOMOUS_RUN_TEST_DETACHED_BRANCH_NAME: 'agent/test-detached-checkout',
       FAKE_MODE: mode,
       FAKE_TASK_ID: taskId,
       FAKE_STATE: state,

@@ -17,6 +17,9 @@ const PROTECTED_BRANCHES = new Set(['main'])
 const TEST_ALLOW_PROTECTED_BRANCH = process.env.NODE_ENV === 'test'
   && process.env.AUTONOMOUS_RUN_TEST_MODE === '1'
   && process.env.AUTONOMOUS_RUN_TEST_ALLOW_PROTECTED_BRANCH === '1'
+const TEST_ALLOW_DETACHED_BRANCH = process.env.NODE_ENV === 'test'
+  && process.env.AUTONOMOUS_RUN_TEST_MODE === '1'
+  && process.env.AUTONOMOUS_RUN_TEST_ALLOW_DETACHED_BRANCH === '1'
 const SENSITIVE_KEY = /^(?:access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|jwt|password|passwd|secret|api[_-]?key|private[_-]?key|client[_-]?secret|database[_-]?url|authorization|cookie|set-cookie)$/i
 
 function parseArgs(argv) {
@@ -290,7 +293,9 @@ function validatePrimaryRepository(cwd, contract) {
   const base = run('git', ['rev-parse', '--verify', `${contract.base_ref}^{commit}`], { cwd })
   if (base.status !== 0) throw new Error(`primary base_ref not found: ${contract.base_ref}`)
   if (base.stdout.trim() !== contract.base_sha) throw new Error(`primary base_ref moved: ${contract.base_ref}`)
-  const branch = run('git', ['branch', '--show-current'], { cwd }).stdout.trim()
+  const actualBranch = run('git', ['branch', '--show-current'], { cwd }).stdout.trim()
+  const testBranch = TEST_ALLOW_DETACHED_BRANCH ? process.env.AUTONOMOUS_RUN_TEST_DETACHED_BRANCH_NAME?.trim() : ''
+  const branch = actualBranch || testBranch || ''
   assertWritableBranch(branch, 'primary repository')
   if (branch !== contract.working_branch) {
     throw new Error(`primary branch mismatch: expected ${contract.working_branch}, got ${branch || '(detached)'}`)

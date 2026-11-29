@@ -190,9 +190,22 @@ Para cualquier tarea de reutilización desde APP-ORANGEDESK, revisar previamente
 
 ## Harness agéntico
 
-Las tareas se ejecutan mediante un Task Contract con `allowed_paths`, criterios
-de aceptación, fronteras semánticas, operaciones autorizadas y gates. El flujo
-es:
+Las tareas autónomas o sujetas a gates del harness se ejecutan mediante un
+Task Contract con `allowed_paths`, criterios de aceptación, fronteras
+semánticas, operaciones autorizadas y gates. Las microtareas compatibles con
+las reglas del proyecto usan un preflight y checks proporcionales sin imponer
+el supervisor. El flujo del harness es:
+
+La skill global `git-lifecycle` cubre el procedimiento Git transversal: preflight, aislamiento, identidad/firma, entrega, continuidad, integración y cierre. El Task Contract y las políticas OrangeFamily siguen delimitando cada operación; la autoridad efectiva es la intersección entre scope, perfil lifecycle, `authorized_operations` y gates. El perfil global no amplía permisos ni convierte `main` en una base ordinaria de trabajo.
+
+### Incompatibilidad efectiva del guard de push a main
+
+`.codex/hooks.json` aplica `scripts/ai/guard-dangerous-git.mjs` a comandos
+Git. El guard rechaza `git push ... main` sin consultar el Task Contract; la
+prueba directa devuelve exit code 2 para `git push origin main` y 0 para un
+push de feature. Por tanto, la ruta `git.push_main` documentada no puede
+completarse mientras este guard siga activo. Esta fase no modifica el hook ni
+autoriza eludirlo; cualquier cambio de su política requiere revisión separada.
 
 ```text
 Task Contract -> Preflight -> Executor -> Reviewer + Verifier
@@ -225,8 +238,12 @@ exigen palabras mágicas ni un envelope literal `START`/`END`.
 Codex actúa primero como entrypoint: revisa documentación y código, completa el
 preflight, deriva un Task Contract validable y escribe los inputs bajo
 `.agent-runtime/<task-id>/`. A continuación ejecuta el bootstrap protegido
-`.codex/autonomous-bootstrap.mjs`, que valida SHA/rama/estado Git, crea el
-worktree y la rama `agent/<task-id>` aislados y lanza el supervisor externo.
+`.codex/autonomous-bootstrap.mjs`, que valida SHA/rama/estado Git y
+`ORANGE_WORKTREES_ROOT`, crea el worktree futuro en
+`<ORANGE_WORKTREES_ROOT>/APP-ORANGEFAMILY/<task-id>` con la rama
+`agent/<task-id>`, y lanza el supervisor externo. La raíz debe ser existente,
+absoluta, aprobada y estar fuera del repositorio; el bootstrap comprueba la
+ruta efectiva y no traslada worktrees existentes.
 Desde ese momento `autonomous-run.mjs` controla la continuidad del mismo thread
 hasta `COMPLETE` o un `HARD_STOP` real.
 
@@ -252,9 +269,11 @@ petición, se devuelve un `HARD_STOP` concreto.
 5. **Validación local**: ejecutan syntax, ESLint, build, tests, `git diff
    --check` y verificaciones específicas, comunicando resultados, baseline,
    archivos, migraciones y limitaciones.
-6. **Git de la rama**: con autorización explícita ejecutan `status`, staging
-   selectivo, checks, commit y push directamente. No usan automáticamente `git
-   add .`, `reset --hard`, `rebase`, `push --force` ni `commit --amend`.
+6. **Git de la rama**: aplican la skill global `git-lifecycle` y
+   `git-delivery` para preflight, identidad/firma, staging selectivo, commit y
+   push de feature autorizado. El Task Contract y los gates delimitan esas
+   operaciones. No usan `git add .`, `reset --hard`, `rebase`, `push --force`
+   ni `commit --amend` como procedimiento ordinario.
 7. **Revisión remota**: tras el push, ChatGPT revisa en GitHub el SHA, commits,
    base, ahead/behind, archivos, diff acumulado y compatibilidad del scope.
 8. **Correcciones**: ChatGPT prepara instrucciones exactas; Codex o Cursor
@@ -269,8 +288,10 @@ petición, se devuelve un `HARD_STOP` concreto.
     SQL, evaluación de backup y validaciones antes y después.
 13. **VPS/SSH**: solo con acceso confirmado, acción explícita y alcance
     definido; si no hay acceso, el usuario actúa como operador de esa acción.
-14. **Cierre**: ChatGPT confirma commit, main, producción, migraciones, checks
-    y pendientes reales.
+14. **Cierre**: `COMPLETE` solo acredita los criterios y gates del Task
+    Contract. Integración en `main`, despliegue, migraciones, producción y
+    cierre completo son estados separados que requieren su autorización y
+    evidencia correspondientes.
 
 El usuario no es el operador de terminal por defecto. Codex o Cursor ejecutan
 PowerShell, shell y Git autorizado cuando disponen de acceso.

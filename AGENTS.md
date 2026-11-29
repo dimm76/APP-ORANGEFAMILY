@@ -14,6 +14,7 @@ Estas reglas son obligatorias para cualquier agente que trabaje en este reposito
 - Antes de modificar código: revisar docs relevantes, código real, estado Git, soluciones reutilizables y archivos afectados.
 - Si documentación y código discrepan materialmente, señalarlo y no decidir silenciosamente cuál prevalece.
 - Toda autoridad de ejecución procede de Task Contract -> allowed_paths -> authorized_operations -> gates.
+- Para el ciclo Git transversal se aplica la skill global `git-lifecycle`; el Task Contract, el perfil autorizado y las políticas/gates OrangeFamily se intersectan. La skill global nunca amplía permisos del proyecto.
 
 ## Economía de contexto — obligatoria
 
@@ -72,7 +73,7 @@ La clasificación es semántica. No se exigen palabras mágicas.
 
 Cuando una implementación tenga objetivo terminal claro y requiera varias fases, recovery o verificación hasta completar, aplicar .agents/skills/autonomous-task/SKILL.md.
 
-El entrypoint hace preflight y ejecuta .codex/autonomous-bootstrap.mjs. El supervisor externo mantiene continuidad hasta COMPLETE o un HARD_STOP real.
+El entrypoint hace preflight y ejecuta .codex/autonomous-bootstrap.mjs. Para sus worktrees futuros, el bootstrap usa `ORANGE_WORKTREES_ROOT` aprobado y crea `<root>/APP-ORANGEFAMILY/<task-id>`; no traslada los existentes. El supervisor externo mantiene continuidad hasta COMPLETE o un HARD_STOP real. `COMPLETE` acredita el objetivo y gates del contrato; no implica PR integrado, despliegue ni cierre completo del desarrollo.
 
 La complejidad no equivale a autorización. El modo unattended no autoriza por sí mismo commit/push, main, deploy, release/tag, producción/VPS, migraciones productivas, Git destructivo, dependencias nuevas, cambios de arquitectura ni ampliación de scope.
 
