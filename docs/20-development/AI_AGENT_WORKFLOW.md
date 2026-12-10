@@ -227,6 +227,16 @@ es un handoff. `main` es la rama productiva de OrangeFamily y queda fuera del
 modo unattended junto con deploy, release/tag, operaciones destructivas y
 escrituras o migraciones de producción.
 
+### Verificación local y CI
+
+`npm run agent:test` ejecuta las tres suites del Harness. `npm run agent:verify` selecciona los checks afectados. Verify en GitHub Actions utiliza ese mismo comando con `--final --always-harness`, por lo que incluye las suites del Harness una sola vez. Las entradas comparten la composición de las suites. La selección por dominio depende del cambio y del contexto.
+
+En local, el modo diagnóstico combina el diff acumulado, el índice, el disco y los archivos nuevos sin ignorar. Para acreditar una entrega, ejecutar `npm run agent:verify -- --final` desde la raíz con disco e índice alineados y sin archivos nuevos pendientes de staging. El resultado identifica la base y el commit o índice comprobado. Mantener el worktree sin ediciones concurrentes hasta que termine. Actions comprueba el merge efectivo del PR o el rango del push con los SHA del evento.
+
+Un código cero indica que pasaron los checks automatizados y, con `--final`, el control técnico de integridad. Leer `automated_verification`, `visual_validation` y `final_verification` por separado. `PENDING_VISUAL` requiere revisión antes de aceptar la entrega. Cuando hay Task Contract, incluir `ui` en los checks requeridos o establecer `visual_validation.required: true` si la selección detecta UI. Adjuntar en `visual_validation.evidence` las cinco líneas `artifact:`, `base:`, `target:`, `scope:` y `confirmed_by:`, más `performed: true` en el objeto visual. Contrastarlos con la revisión acreditada. Completion valida sus propios criterios y la vigencia de la evidencia.
+
+Backend prepara la base solo tras un fallo de tests con informe comparable. Solo una comparación contra la base efectiva del rango puede dar crédito por fallos preexistentes. Un override local `HARNESS_BASE_SHA` diferente aporta diagnóstico y mantiene el resultado fallido.
+
 ### Entrada automática para tareas complejas
 
 La activación del workflow autónomo es semántica. Cuando una petición de
