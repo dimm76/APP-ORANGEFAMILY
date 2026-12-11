@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "agent:run": "node scripts/ai/autonomous-run.mjs",
     "agent:verify": "node scripts/ai/verify.mjs",
-    "agent:test": "node --test scripts/ai/autonomous-run.test.mjs scripts/ai/autonomous-bootstrap.test.mjs"
+    "agent:test": "node --test scripts/ai/harness.test.mjs scripts/ai/autonomous-run.test.mjs scripts/ai/autonomous-bootstrap.test.mjs"
   },
   "dependencies": {
     "@ionic/react": "^8.8.14",
