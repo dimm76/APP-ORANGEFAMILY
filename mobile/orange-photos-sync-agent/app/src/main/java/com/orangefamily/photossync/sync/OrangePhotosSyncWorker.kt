@@ -9,6 +9,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.orangefamily.photossync.BuildConfig
 import com.orangefamily.photossync.auth.OrangeFamilyAuthApi
+import com.orangefamily.photossync.auth.AndroidSessionRestorer
 import com.orangefamily.photossync.auth.SecureSessionStore
 import com.orangefamily.photossync.data.CameraBackupRepository
 import com.orangefamily.photossync.data.LocalMediaItem
@@ -33,17 +34,14 @@ class OrangePhotosSyncWorker(appContext: Context, params: WorkerParameters) : Co
         val manualTrigger =
             inputData.getBoolean(INPUT_MANUAL_TRIGGER, false)
         val sessionStore = SecureSessionStore(applicationContext)
-        val sessionToken = sessionStore.load(BuildConfig.API_BASE_URL) ?: return success()
-        val installationId = InstallationIdStore(applicationContext).getOrCreate()
-        val api = OrangePhotosSyncApi(BuildConfig.API_BASE_URL, sessionToken, installationId)
-        val user = when (val current = runCatching { api.currentUser() }.getOrElse { error ->
-            Log.e(TAG, "Worker exception=${error.javaClass.simpleName} message=${error.message}", error)
-            return retry()
-        }) {
-            is OrangeFamilyAuthApi.CurrentUserResult.Success -> current.user
-            OrangeFamilyAuthApi.CurrentUserResult.Unauthorized -> { sessionStore.clear(); return success() }
-            is OrangeFamilyAuthApi.CurrentUserResult.Failure -> return retry()
+        val restored = when (val session = AndroidSessionRestorer.restore(OrangeFamilyAuthApi(BuildConfig.API_BASE_URL), sessionStore)) {
+            is AndroidSessionRestorer.Result.Active -> session
+            AndroidSessionRestorer.Result.SignedOut -> return success()
+            AndroidSessionRestorer.Result.Retry -> return retry()
         }
+        val installationId = InstallationIdStore(applicationContext).getOrCreate()
+        val api = OrangePhotosSyncApi(BuildConfig.API_BASE_URL, restored.token, installationId)
+        val user = restored.user
         if (MediaPermissions.evaluate(applicationContext) != MediaPermissionAccess.FULL) return success()
 
         val accountUserId = user.id

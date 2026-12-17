@@ -8,6 +8,8 @@ import { OrangePhotoPublicPage, OrangeAlbumPublicPage } from "./features/orange-
 import FamilyMembersPage from "./features/settings/FamilyMembersPage.jsx";
 import StoragePage from "./features/settings/StoragePage.jsx";
 import DownloadsPage from "./features/settings/DownloadsPage.jsx";
+import SessionsPage from "./features/settings/SessionsPage.jsx";
+import AccountSecurityPage from "./features/settings/AccountSecurityPage.jsx";
 import { useAuth } from "./app/authContext.js";
 import AuthActionPage from "./app/AuthActionPage.jsx";
 import "./App.css";
@@ -106,7 +108,7 @@ function AppContent() {
 
   return (
     <AppLayout>
-      {pathname === "/app/settings/downloads" ? <DownloadsPage /> : pathname.startsWith("/app/settings/") && !isOwner ? <SettingsAccessDenied /> : pathname === "/app/settings/attachments" ? (
+      {pathname === "/app/settings/security" ? <AccountSecurityPage /> : pathname === "/app/settings/sessions" ? <SessionsPage /> : pathname === "/app/settings/downloads" ? <DownloadsPage /> : pathname.startsWith("/app/settings/") && !isOwner ? <SettingsAccessDenied /> : pathname === "/app/settings/attachments" ? (
         <AttachmentsLibraryPage />
       ) : pathname === "/app/settings/family" ? (
         <FamilyMembersPage />

@@ -1,5 +1,5 @@
 import { IonIcon, IonItem, IonLabel, IonList } from "@ionic/react";
-import { arrowBackOutline, attachOutline, cloudOutline, downloadOutline, peopleOutline } from "ionicons/icons";
+import { arrowBackOutline, attachOutline, cloudOutline, downloadOutline, peopleOutline, shieldCheckmarkOutline, timeOutline } from "ionicons/icons";
 import "./settings.css";
 
 const ITEMS = [
@@ -7,6 +7,8 @@ const ITEMS = [
   ["Attachments", "/app/settings/attachments", attachOutline, true],
   ["Almacenamiento", "/app/settings/storage", cloudOutline, true],
   ["Descargas", "/app/settings/downloads", downloadOutline, false],
+  ["Seguridad de la cuenta", "/app/settings/security", shieldCheckmarkOutline, false],
+  ["Sesiones y dispositivos", "/app/settings/sessions", timeOutline, false],
 ];
 
 export default function SettingsSidebar({ pathname, onNavigate, isOwner }) {

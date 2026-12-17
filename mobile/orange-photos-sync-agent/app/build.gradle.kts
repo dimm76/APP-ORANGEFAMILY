@@ -20,6 +20,9 @@ fun quotedBuildConfigValue(value: String): String =
 val debugApiBaseUrl = localProperties
     .getProperty("orangeFamily.apiBaseUrl", "http://10.0.2.2:3001/")
     .trim()
+val debugWebRecoveryUrl = localProperties.getProperty("orangeFamily.webRecoveryUrl", "").trim()
+val releaseWebRecoveryUrl = providers.gradleProperty("orangeFamily.releaseWebRecoveryUrl")
+    .orElse("https://family.orangedesk.net/").get().trim()
 val releaseApiBaseUrl = providers.gradleProperty("orangeFamily.releaseApiBaseUrl")
     .orNull
     ?.trim()
@@ -61,9 +64,11 @@ android {
     buildTypes {
         debug {
             buildConfigField("String", "API_BASE_URL", quotedBuildConfigValue(debugApiBaseUrl))
+            buildConfigField("String", "WEB_RECOVERY_URL", quotedBuildConfigValue(debugWebRecoveryUrl))
         }
         release {
             buildConfigField("String", "API_BASE_URL", quotedBuildConfigValue(releaseApiBaseUrl))
+            buildConfigField("String", "WEB_RECOVERY_URL", quotedBuildConfigValue(releaseWebRecoveryUrl))
             signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = false
