@@ -1,9 +1,11 @@
+/* global require, process, module */
 const { createHash, randomBytes } = require("node:crypto");
 const { isIP } = require("node:net");
 const pool = require("../db");
 const { hashPassword, verifyPassword } = require("./passwordCrypto");
 const { sendPasswordResetEmail } = require("./mailService");
 const { normalizeModuleAccess } = require("./moduleAccess");
+const { consumeRecoveryCode, verifyTotp } = require("./betterAuth/totp.cjs");
 
 const SESSION_COOKIE_NAME = "of_session";
 const MAX_FAILED_LOGINS = 8;
@@ -62,6 +64,10 @@ function buildSessionCookie(token, expiresAt) {
   ];
   if (cookieSecure()) parts.push("Secure");
   return parts.join("; ");
+}
+
+function readLegacySessionToken(req) {
+  return parseCookieHeader(req)[SESSION_COOKIE_NAME];
 }
 
 function buildClearSessionCookie() {
@@ -157,15 +163,45 @@ async function loadUserMemberships(queryable, personId) {
   return result.rows;
 }
 
-async function attachAuthToRequest(req, _res, next) {
+async function loadAuthUser(userId) {
+  const { rows: [row] } = await pool.query(
+    `SELECT u.id AS user_id, u.email, u.status AS auth_status, u.locked_until,
+            u.person_id, p.first_name, p.last_name, p.preferred_name
+     FROM public.auth_users u
+     LEFT JOIN public.persons p ON p.id = u.person_id
+     WHERE u.id = $1::uuid`,
+    [userId]
+  );
+  if (!row || row.auth_status !== "active" || new Date(row.locked_until).getTime() > Date.now()) {
+    return null;
+  }
+  return mapUser(row, await loadUserMemberships(pool, row.person_id), await loadExternalAccess(pool, row.user_id));
+}
+
+function hasWebSessionCookie(req, cookies = parseCookieHeader(req)) {
+  const webSessions = req.app?.locals.webSessions;
+  return Boolean(webSessions && Object.hasOwn(cookies, webSessions.cookieName));
+}
+
+async function attachAuthToRequest(req, res, next) {
   req.user = null;
-  const token = parseCookieHeader(req)[SESSION_COOKIE_NAME];
+  const cookies = parseCookieHeader(req);
+  if (hasWebSessionCookie(req, cookies)) {
+    const webSessions = req.app.locals.webSessions;
+    const active = await webSessions.getSession(req);
+    const user = active && await loadAuthUser(active.user.id);
+    const sameOrigin = req.get("Sec-Fetch-Site") === "same-origin" || req.get("Origin") === webSessions.origin;
+    const session = user && (sameOrigin ? await webSessions.refreshSession(req, res, active) : active);
+    if (session) req.user = { ...user, _sessionId: session.session.id, _sessionKind: "web" };
+    return next();
+  }
+  const token = cookies[SESSION_COOKIE_NAME];
   if (!token || typeof token !== "string" || !token.trim()) return next();
 
   try {
     const result = await pool.query(
       `SELECT u.id AS user_id, u.email, u.status AS auth_status, u.locked_until,
-              u.person_id, s.id AS session_id, s.expires_at, s.revoked_at,
+              u.person_id, s.id AS session_id, s.expires_at, s.revoked_at, s.last_seen_at,
               p.first_name, p.last_name, p.preferred_name
        FROM public.auth_sessions s
        INNER JOIN public.auth_users u ON u.id = s.user_id
@@ -184,6 +220,14 @@ async function attachAuthToRequest(req, _res, next) {
 
     const memberships = await loadUserMemberships(pool, row.person_id);
     req.user = { ...mapUser(row, memberships, await loadExternalAccess(pool, row.user_id)), _sessionId: String(row.session_id) };
+    if (!row.last_seen_at || Date.now() - new Date(row.last_seen_at).getTime() >= 86400_000) {
+      await pool.query(
+        `UPDATE public.auth_sessions SET last_seen_at = now()
+         WHERE id = $1 AND revoked_at IS NULL
+           AND (last_seen_at IS NULL OR last_seen_at <= now() - interval '1 day')`,
+        [row.session_id]
+      ).catch(() => {});
+    }
   } catch {
     req.user = null;
   }
@@ -191,7 +235,9 @@ async function attachAuthToRequest(req, _res, next) {
 }
 
 function toPublicUser(user) {
-  const { _sessionId, ...publicUser } = user;
+  const publicUser = { ...user };
+  delete publicUser._sessionId;
+  delete publicUser._sessionKind;
   return publicUser;
 }
 
@@ -202,7 +248,7 @@ function requireAuthUser(req) {
   return { ok: true };
 }
 
-async function handleAuthLogin(req) {
+async function handleAuthLogin(req, issueWebSession) {
   const email = normalizeEmail(req.body && req.body.email);
   const password = req.body && typeof req.body.password === "string" ? req.body.password : "";
   if (!email || !email.includes("@") || !password) {
@@ -213,7 +259,8 @@ async function handleAuthLogin(req) {
   let row;
   try {
     const result = await pool.query(
-      `SELECT id, person_id, email, password_hash, status, locked_until, failed_login_count
+      `SELECT id, person_id, email, password_hash, status, locked_until, failed_login_count,
+              totp_secret, totp_last_step, totp_revision, totp_recovery_required
        FROM public.auth_users
        WHERE lower(btrim(email)) = $1
        LIMIT 1`,
@@ -238,17 +285,7 @@ async function handleAuthLogin(req) {
 
   if (!row.password_hash || !verifyPassword(password, String(row.password_hash))) {
     try {
-      const result = await pool.query(
-        `UPDATE public.auth_users
-         SET failed_login_count = failed_login_count + 1,
-             locked_until = CASE
-               WHEN failed_login_count + 1 >= $2 THEN now() + ($3::int * interval '1 minute')
-               ELSE locked_until
-             END,
-             status = CASE WHEN failed_login_count + 1 >= $2 THEN 'locked' ELSE status END
-         WHERE id = $1::uuid`,
-        [userId, MAX_FAILED_LOGINS, LOCK_MINUTES]
-      );
+      await recordLoginFailure(userId);
     } catch {
       // Se mantiene una respuesta genérica para no exponer errores internos.
     }
@@ -256,23 +293,64 @@ async function handleAuthLogin(req) {
     return genericFailure;
   }
 
-  const token = randomBytes(32).toString("base64url");
+  const nativeClient = req.headers["x-orangefamily-android"] === "1";
+  if (row.totp_recovery_required) {
+    return { status: 403, body: { ok: false, code: "TOTP_RECOVERY_PENDING",
+      message: "Completa la recuperación del segundo factor antes de iniciar sesión." } };
+  }
+  if (row.totp_secret) {
+    if (!issueWebSession && !nativeClient) {
+      return { status: 403, body: { ok: false, code: "APP_UPDATE_REQUIRED",
+        message: "Actualiza Orange Photos para iniciar sesión con verificación en dos pasos." } };
+    }
+    if (!req.body.secondFactor) {
+      return { status: 403, body: { ok: false, code: "TOTP_REQUIRED",
+        message: "Introduce el código de verificación." } };
+    }
+    const step = verifyTotp(row.totp_secret, req.body.secondFactor, row.totp_last_step);
+    const verified = step === null
+      ? await consumeRecoveryCode(pool, userId, row.totp_revision, req.body.secondFactor)
+      : await consumeLoginTotp(userId, row.totp_revision, step);
+    if (!verified) {
+      await recordLoginFailure(userId);
+      await insertAuditLog(pool, userId, "totp_login_failed", req);
+      return { status: 401, body: { ok: false, code: "TOTP_INVALID",
+        message: "El código no es válido o ya se ha utilizado." } };
+    }
+  }
+  const token = issueWebSession ? undefined : createSecureToken();
+  const androidRefresh = !issueWebSession && nativeClient ? createSecureToken() : null;
   const expiresAt = new Date(Date.now() + sessionMaxAgeMs());
+  if (issueWebSession) await issueWebSession(userId);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(
+    const updated = await client.query(
       `UPDATE public.auth_users
        SET failed_login_count = 0, locked_until = NULL, status = 'active', last_login_at = now()
-       WHERE id = $1::uuid`,
-      [userId]
+       WHERE id = $1::uuid
+         AND password_hash = $2
+         AND totp_revision = $3
+         AND status IN ('active', 'locked')
+         AND (locked_until IS NULL OR locked_until <= now())`,
+      [userId, row.password_hash, row.totp_revision]
     );
-    await client.query(
-      `INSERT INTO public.auth_sessions
-        (user_id, token_hash, ip_address, user_agent, expires_at)
-       VALUES ($1::uuid, $2, $3::inet, $4, $5)`,
-      [userId, hashSessionToken(token), clientIp(req), req.headers["user-agent"] || null, expiresAt]
-    );
+    if (updated.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return genericFailure;
+    }
+    if (!issueWebSession) {
+      if (row.totp_secret) {
+        await client.query("SELECT set_config('orangefamily.verified_totp_user', $1, true)", [userId]);
+      }
+      await client.query(
+        `INSERT INTO public.auth_sessions
+          (user_id, token_hash, ip_address, user_agent, expires_at${androidRefresh ? ", android_refresh_hash" : ""})
+         VALUES ($1::uuid, $2, $3::inet, $4, $5${androidRefresh ? ", $6" : ""})`,
+        [userId, hashSessionToken(token), clientIp(req), req.headers["user-agent"] || null, expiresAt,
+          ...(androidRefresh ? [hashSessionToken(androidRefresh)] : [])]
+      );
+    }
     await client.query("COMMIT");
   } catch {
     await client.query("ROLLBACK").catch(() => {});
@@ -283,24 +361,36 @@ async function handleAuthLogin(req) {
 
   await insertAuditLog(pool, userId, "login_success", req);
   try {
-    const identity = await pool.query(
-      `SELECT u.id AS user_id, u.email, u.status AS auth_status, u.person_id,
-              p.first_name, p.last_name, p.preferred_name
-       FROM public.auth_users u
-       LEFT JOIN public.persons p ON p.id = u.person_id
-       WHERE u.id = $1::uuid`,
-      [userId]
-    );
-    const userRow = identity.rows[0];
-    const memberships = await loadUserMemberships(pool, userRow.person_id);
+    const user = await loadAuthUser(userId);
+    if (!user) return genericFailure;
     return {
       status: 200,
-      body: { ok: true, user: mapUser(userRow, memberships, await loadExternalAccess(pool, userId)) },
-      setCookie: buildSessionCookie(token, expiresAt),
+      body: { ok: true, user, ...(androidRefresh ? { refresh_token: androidRefresh } : {}) },
+      setCookie: issueWebSession ? undefined : buildSessionCookie(token, expiresAt),
     };
   } catch {
     return { status: 503, body: { ok: false, message: "Servicio no disponible." } };
   }
+}
+
+async function consumeLoginTotp(userId, revision, step) {
+  const result = await pool.query(
+    `UPDATE public.auth_users SET totp_last_step = $3
+     WHERE id = $1 AND totp_revision = $2 AND totp_secret IS NOT NULL
+       AND (totp_last_step IS NULL OR totp_last_step < $3)`,
+    [userId, revision, step]
+  );
+  return result.rowCount === 1;
+}
+
+async function recordLoginFailure(userId) {
+  await pool.query(
+    `UPDATE public.auth_users SET failed_login_count = failed_login_count + 1,
+       locked_until = CASE WHEN failed_login_count + 1 >= $2 THEN now() + ($3::int * interval '1 minute') ELSE locked_until END,
+       status = CASE WHEN failed_login_count + 1 >= $2 THEN 'locked' ELSE status END
+     WHERE id = $1 AND (locked_until IS NULL OR locked_until <= now())`,
+    [userId, MAX_FAILED_LOGINS, LOCK_MINUTES]
+  );
 }
 
 async function handleAuthLogout(req) {
@@ -332,6 +422,54 @@ async function handleAuthMe(req) {
 
 function validNewPassword(value) {
   return typeof value === "string" && value.length >= 10;
+}
+
+async function handleAuthChangePassword(req) {
+  const check = requireAuthUser(req);
+  if (!check.ok) return check;
+  const { currentPassword, newPassword } = req.body ?? {};
+  if (typeof currentPassword !== "string" || !currentPassword || !validNewPassword(newPassword)) {
+    return { status: 400, body: { ok: false, message: "Indica tu contraseña actual y una nueva de al menos 10 caracteres." } };
+  }
+  const { id, _sessionId, _sessionKind } = req.user;
+  const web = _sessionKind === "web";
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [user] } = await client.query(
+      "SELECT password_hash FROM public.auth_users WHERE id = $1 AND status = 'active' AND (locked_until IS NULL OR locked_until <= now()) FOR NO KEY UPDATE",
+      [id]
+    );
+    const session = await client.query(web
+      ? 'SELECT id FROM public.better_auth_sessions WHERE id = $1 AND "userId" = $2 AND "expiresAt" > now() FOR UPDATE'
+      : 'SELECT id FROM public.auth_sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now() FOR UPDATE',
+      [_sessionId, id]);
+    if (!user || !session.rowCount) {
+      await client.query("ROLLBACK");
+      return { status: 401, body: { ok: false, message: "No autenticado." } };
+    }
+    if (!user.password_hash || !verifyPassword(currentPassword, user.password_hash)) {
+      await client.query("ROLLBACK");
+      return { status: 400, body: { ok: false, message: "La contraseña actual no coincide." } };
+    }
+    if (web) await client.query("SELECT set_config('orangefamily.keep_web_session', $1, true)", [_sessionId]);
+    await client.query("UPDATE public.auth_users SET password_hash = $2 WHERE id = $1", [id, hashPassword(newPassword)]);
+    await client.query(
+      "UPDATE public.auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND id IS DISTINCT FROM $2::uuid",
+      [id, web ? null : _sessionId]
+    );
+    await client.query(
+      "INSERT INTO public.audit_logs (user_id, action, entity_type, entity_id) VALUES ($1, 'password_changed', 'auth_user', $1)",
+      [id]
+    );
+    await client.query("COMMIT");
+    return { status: 200, body: { ok: true } };
+  } catch {
+    await client.query("ROLLBACK").catch(() => {});
+    return { status: 503, body: { ok: false, message: "No se pudo actualizar la contraseña." } };
+  } finally {
+    client.release();
+  }
 }
 
 async function handleAuthActivate(req) {
@@ -408,6 +546,12 @@ async function handleAuthResetPassword(req) {
 
 module.exports = {
   SESSION_COOKIE_NAME,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  readLegacySessionToken,
+  normalizeEmail,
+  hasWebSessionCookie,
+  sessionMaxAgeMs,
   attachAuthToRequest,
   handleAuthLogin,
   handleAuthLogout,
@@ -415,6 +559,7 @@ module.exports = {
   handleAuthActivate,
   handleAuthForgotPassword,
   handleAuthResetPassword,
+  handleAuthChangePassword,
   createPasswordResetForUser,
   createSecureToken,
   hashToken: hashSessionToken,

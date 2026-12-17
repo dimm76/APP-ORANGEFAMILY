@@ -196,3 +196,14 @@
   justify-content: center;
   min-height: 50vh;
 }
+.od-auth-action-form { display: grid; gap: 18px; }
+.od-auth-action-form .od-filter-input { width: 100%; }
+.od-auth-action-form > p { margin: 0; }
+.od-auth-action-form > a { display: grid; place-items: center; text-decoration: none; }
+
+.od-login-page__access-content { --overflow: auto; }
+.od-login-page__form > .od-modal-primary,
+.od-login-page__form > .od-button-secondary { display: block; width: 100%; }
+.od-login-page__form > .od-button-secondary { margin-top: 8px; }
+.od-access-password-toggle { justify-self: end; display: inline-flex; align-items: center; }
+.od-access-password-toggle ion-icon { font-size: 18px; }

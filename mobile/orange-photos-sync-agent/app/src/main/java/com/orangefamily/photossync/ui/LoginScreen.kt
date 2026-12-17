@@ -14,6 +14,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,11 +32,18 @@ import com.orangefamily.photossync.R
 fun LoginScreen(
     loading: Boolean,
     error: String?,
-    onLogin: (String, String) -> Unit,
+    secondFactorRequired: Boolean?,
+    onLogin: (String, String, String?) -> Unit,
+    onForgotPassword: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var challenge by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(secondFactorRequired) {
+        if (secondFactorRequired != null) challenge = secondFactorRequired
+    }
 
     Column(
         modifier = modifier
@@ -77,6 +85,17 @@ fun LoginScreen(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
+                if (challenge) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !loading,
+                        singleLine = true,
+                        label = { Text("Código de verificación") },
+                    )
+                }
                 if (!error.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -87,9 +106,9 @@ fun LoginScreen(
                 }
                 Spacer(Modifier.height(20.dp))
                 Button(
-                    onClick = { onLogin(email, password) },
+                    onClick = { onLogin(email, password, code.trim().takeIf { challenge && it.isNotBlank() }) },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !loading && email.isNotBlank() && password.isNotBlank(),
+                    enabled = !loading && email.isNotBlank() && password.isNotBlank() && (!challenge || code.isNotBlank()),
                 ) {
                     if (loading) {
                         CircularProgressIndicator(
@@ -104,6 +123,13 @@ fun LoginScreen(
                     } else {
                         Text(stringResource(R.string.login_action))
                     }
+                }
+                TextButton(
+                    onClick = onForgotPassword,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading,
+                ) {
+                    Text(stringResource(R.string.login_forgot_password))
                 }
             }
         }

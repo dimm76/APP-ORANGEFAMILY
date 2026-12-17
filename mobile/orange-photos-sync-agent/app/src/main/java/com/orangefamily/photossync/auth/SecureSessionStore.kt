@@ -1,6 +1,7 @@
 package com.orangefamily.photossync.auth
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -13,18 +14,21 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureSessionStore(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
-    fun save(sessionToken: String, apiBaseUrl: String) {
+    fun save(sessionToken: String, apiBaseUrl: String, refreshToken: String? = null, pending: String? = null) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(sessionToken.toByteArray(Charsets.UTF_8))
-        preferences.edit()
+        val payload = listOf(sessionToken, refreshToken.orEmpty(), pending.orEmpty()).joinToString("\n")
+        val encrypted = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+        check(preferences.edit()
             .putString(KEY_CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString(KEY_API_BASE_URL, apiBaseUrl)
-            .apply()
+            .commit())
     }
 
-    fun load(apiBaseUrl: String): String? {
+    fun load(apiBaseUrl: String): String? = loadCredentials(apiBaseUrl)?.sessionToken
+
+    fun loadCredentials(apiBaseUrl: String): Credentials? {
         if (preferences.getString(KEY_API_BASE_URL, null) != apiBaseUrl) {
             clear()
             return null
@@ -38,15 +42,26 @@ class SecureSessionStore(context: Context) {
                 getOrCreateKey(),
                 GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)),
             )
-            cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP)).toString(Charsets.UTF_8)
+            val parts = cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP)).toString(Charsets.UTF_8).split('\n', limit = 3)
+            Credentials(parts[0], parts.getOrNull(1)?.takeIf(String::isNotBlank), parts.getOrNull(2)?.takeIf(String::isNotBlank))
         } catch (_: Exception) {
             clear()
             null
         }
     }
 
+    data class Credentials(val sessionToken: String, val refreshToken: String?, val pending: String?)
+
     fun clear() {
         preferences.edit().clear().apply()
+    }
+
+    fun observeChanges(onChange: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_CIPHERTEXT) onChange()
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        return { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     private fun getOrCreateKey(): SecretKey {

@@ -157,9 +157,11 @@ class MainActivity : ComponentActivity() {
                         sessionStore = sessionStore,
                         cameraBackupController = cameraBackupController,
                         mediaPermissionAccess = mediaPermissionAccess,
-                        onLogin = { email, password ->
-                            authController.login(lifecycleScope, email, password)
+                        onRestore = { authController.restore(lifecycleScope) },
+                        onLogin = { email, password, code ->
+                            authController.login(lifecycleScope, email, password, code)
                         },
+                        onForgotPassword = ::openPasswordRecovery,
                         onLogout = {
                             OrangePhotosDownloadManager.reset()
                             (application as OrangePhotosSyncApplication).configureMediaObservation(null)
@@ -200,6 +202,16 @@ class MainActivity : ComponentActivity() {
                     )
             }
         }
+    }
+
+    private fun openPasswordRecovery() {
+        val url = BuildConfig.WEB_RECOVERY_URL
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        if (uri?.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || uri.rawQuery != null || uri.rawFragment != null) {
+            Toast.makeText(this, R.string.login_recovery_unavailable, Toast.LENGTH_LONG).show()
+            return
+        }
+        openExternalMedia(Uri.parse(url), null)
     }
 
     private fun openExternalMedia(uri: Uri, mimeType: String?) {
@@ -437,6 +449,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::cameraBackupController.isInitialized) refreshMediaPermission()
+        if (::authController.isInitialized && authController.state == AuthController.AuthState.RestorePending) {
+            authController.restore(lifecycleScope)
+        }
     }
 
     private fun refreshMediaPermission() {
@@ -459,7 +474,9 @@ private fun AuthContent(
     sessionStore: SecureSessionStore,
     cameraBackupController: CameraBackupController,
     mediaPermissionAccess: MediaPermissionAccess,
-    onLogin: (String, String) -> Unit,
+    onRestore: () -> Unit,
+    onLogin: (String, String, String?) -> Unit,
+    onForgotPassword: () -> Unit,
     onLogout: () -> Unit,
     onOpenAppUpdate: (String) -> Unit,
     onMediaObservationChanged: (Boolean) -> Unit,
@@ -496,17 +513,21 @@ private fun AuthContent(
     }
     when (state) {
         AuthController.AuthState.Loading -> LoadingScreen(modifier)
-        AuthController.AuthState.LoggingIn -> LoginScreen(
-            loading = true,
-            error = null,
-            onLogin = onLogin,
-            modifier = modifier,
-        )
+        AuthController.AuthState.RestorePending -> Column(modifier.padding(24.dp)) {
+            Text("No se pudo conectar con OrangeFamily. La sesión se conserva.")
+            TextButton(onClick = onRestore) { Text("Reintentar") }
+        }
+        AuthController.AuthState.LogoutPending -> Column(modifier.padding(24.dp)) {
+            Text("No se pudo confirmar el cierre de sesión.")
+            TextButton(onClick = onLogout) { Text("Reintentar cierre de sesión") }
+        }
         AuthController.AuthState.LoggingOut -> LoadingScreen(modifier)
-        is AuthController.AuthState.LoggedOut -> LoginScreen(
-            loading = false,
-            error = state.error,
+        AuthController.AuthState.LoggingIn, is AuthController.AuthState.LoggedOut -> LoginScreen(
+            loading = state == AuthController.AuthState.LoggingIn,
+            error = (state as? AuthController.AuthState.LoggedOut)?.error,
+            secondFactorRequired = (state as? AuthController.AuthState.LoggedOut)?.secondFactorRequired,
             onLogin = onLogin,
+            onForgotPassword = onForgotPassword,
             modifier = modifier,
         )
         is AuthController.AuthState.Authenticated -> {
@@ -534,6 +555,14 @@ private fun AuthContent(
                 val token = withContext(Dispatchers.IO) { sessionStore.load(BuildConfig.API_BASE_URL) }
                 cloudSessionToken = token
                 appReleaseState = if (token == null) AppReleaseState.Error else checkAppRelease(token)
+            }
+            androidx.compose.runtime.DisposableEffect(sessionStore, state.user.id) {
+                val unsubscribe = sessionStore.observeChanges {
+                    scope.launch {
+                        cloudSessionToken = withContext(Dispatchers.IO) { sessionStore.load(BuildConfig.API_BASE_URL) }
+                    }
+                }
+                onDispose { unsubscribe() }
             }
             LaunchedEffect(screen, cloudSessionToken) {
                 if (screen != AgentScreen.SETTINGS) return@LaunchedEffect

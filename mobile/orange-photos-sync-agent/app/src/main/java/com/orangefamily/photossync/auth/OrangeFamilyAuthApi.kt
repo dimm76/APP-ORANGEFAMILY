@@ -10,14 +10,16 @@ class OrangeFamilyAuthApi(apiBaseUrl: String) {
         if (it.endsWith('/')) it else "$it/"
     }
 
-    fun login(email: String, password: String): LoginResult {
+    fun login(email: String, password: String, secondFactor: String? = null): LoginResult {
         val body = JSONObject()
             .put("email", email.trim().lowercase())
             .put("password", password)
+            .put("secondFactor", secondFactor)
             .toString()
-        val response = request("api/auth/login", "POST", body = body)
+        val response = request("api/auth/login", "POST", body = body, androidSession = true)
         if (response.status !in 200..299) {
-            return LoginResult.Failure(response.publicMessage())
+            val code = response.json?.optString("code")
+            return LoginResult.Failure(response.publicMessage(), code == "TOTP_REQUIRED" || code == "TOTP_INVALID")
         }
 
         val user = response.json?.optJSONObject("user")?.let(AuthUser::fromJson)
@@ -25,7 +27,7 @@ class OrangeFamilyAuthApi(apiBaseUrl: String) {
         val token = response.setCookies
             .firstNotNullOfOrNull(::sessionTokenFromSetCookie)
             ?: return LoginResult.Failure(GENERIC_ERROR)
-        return LoginResult.Success(user, token)
+        return LoginResult.Success(user, token, response.json?.optString("refresh_token")?.takeIf(String::isNotBlank))
     }
 
     fun currentUser(sessionToken: String): CurrentUserResult {
@@ -41,8 +43,31 @@ class OrangeFamilyAuthApi(apiBaseUrl: String) {
         return CurrentUserResult.Success(user)
     }
 
-    fun logout(sessionToken: String) {
-        request("api/auth/logout", "POST", sessionToken, "{}")
+    fun logout(sessionToken: String): Boolean =
+        request("api/auth/logout", "POST", sessionToken, "{}").status == 200
+
+    fun logoutAndroid(key: String): Boolean =
+        request("api/auth/android/logout", "POST", body = JSONObject().put("key", key).toString()).status == 200
+
+    fun exchange(sessionToken: String, next: String): CredentialResult =
+        request("api/auth/android/exchange", "POST", sessionToken, JSONObject().put("next", next).toString())
+            .toCredentialResult(sessionToken)
+
+    fun renew(current: String, next: String): CredentialResult =
+        request("api/auth/android/renew", "POST", body = JSONObject().put("current", current).put("next", next).toString())
+            .toCredentialResult()
+
+    private fun HttpResponse.toCredentialResult(existing: String? = null): CredentialResult = when (status) {
+        200 -> (existing ?: setCookies.firstNotNullOfOrNull(::sessionTokenFromSetCookie))
+            ?.let(CredentialResult::Success) ?: CredentialResult.Retry
+        401 -> CredentialResult.Unauthorized
+        else -> CredentialResult.Retry
+    }
+
+    sealed interface CredentialResult {
+        data class Success(val token: String) : CredentialResult
+        data object Unauthorized : CredentialResult
+        data object Retry : CredentialResult
     }
 
     fun latestAndroidRelease(sessionToken: String): AppReleaseResult {
@@ -65,13 +90,16 @@ class OrangeFamilyAuthApi(apiBaseUrl: String) {
         method: String,
         sessionToken: String? = null,
         body: String? = null,
+        androidSession: Boolean = false,
     ): HttpResponse {
         val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
         return try {
             connection.requestMethod = method
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS
             connection.setRequestProperty("Accept", "application/json")
+            if (androidSession) connection.setRequestProperty("X-OrangeFamily-Android", "1")
             if (sessionToken != null) {
                 connection.setRequestProperty("Cookie", "$SESSION_COOKIE_NAME=$sessionToken")
             }
@@ -115,8 +143,8 @@ class OrangeFamilyAuthApi(apiBaseUrl: String) {
     )
 
     sealed interface LoginResult {
-        data class Success(val user: AuthUser, val sessionToken: String) : LoginResult
-        data class Failure(val message: String) : LoginResult
+        data class Success(val user: AuthUser, val sessionToken: String, val refreshToken: String?) : LoginResult
+        data class Failure(val message: String, val secondFactorRequired: Boolean = false) : LoginResult
     }
 
     sealed interface CurrentUserResult {

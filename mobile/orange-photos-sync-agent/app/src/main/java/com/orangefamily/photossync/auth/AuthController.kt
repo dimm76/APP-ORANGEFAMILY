@@ -15,46 +15,36 @@ class AuthController(
     var state by mutableStateOf<AuthState>(AuthState.Loading)
         private set
 
-    private var sessionToken: String? = null
-
     fun restore(scope: CoroutineScope) {
+        state = AuthState.Loading
         scope.launch {
-            val storedToken = withContext(Dispatchers.IO) { sessionStore.load(api.baseUrl) }
-            if (storedToken == null) {
-                state = AuthState.LoggedOut()
-                return@launch
-            }
-            sessionToken = storedToken
-            when (val result = safeCurrentUser(storedToken)) {
-                is OrangeFamilyAuthApi.CurrentUserResult.Success -> {
+            when (val result = withContext(Dispatchers.IO) { AndroidSessionRestorer.restore(api, sessionStore) }) {
+                is AndroidSessionRestorer.Result.Active -> {
                     state = AuthState.Authenticated(result.user)
                 }
-                OrangeFamilyAuthApi.CurrentUserResult.Unauthorized -> clearSession()
-                is OrangeFamilyAuthApi.CurrentUserResult.Failure -> {
-                    state = AuthState.LoggedOut(result.message)
-                }
+                AndroidSessionRestorer.Result.SignedOut -> state = AuthState.LoggedOut()
+                AndroidSessionRestorer.Result.Retry -> state = AuthState.RestorePending
             }
         }
     }
 
-    fun login(scope: CoroutineScope, email: String, password: String) {
+    fun login(scope: CoroutineScope, email: String, password: String, secondFactor: String?) {
         if (email.isBlank() || password.isBlank() || state is AuthState.LoggingIn) return
         state = AuthState.LoggingIn
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { api.login(email, password) }
+                runCatching { api.login(email, password, secondFactor) }
                     .getOrElse { OrangeFamilyAuthApi.LoginResult.Failure(NETWORK_ERROR) }
             }
             when (result) {
                 is OrangeFamilyAuthApi.LoginResult.Success -> {
                     val stored = withContext(Dispatchers.IO) {
                         runCatching {
-                            sessionStore.save(result.sessionToken, api.baseUrl)
+                            sessionStore.save(result.sessionToken, api.baseUrl, result.refreshToken)
                             true
                         }.getOrDefault(false)
                     }
                     if (stored) {
-                        sessionToken = result.sessionToken
                         state = AuthState.Authenticated(result.user)
                     } else {
                         withContext(Dispatchers.IO) {
@@ -64,7 +54,7 @@ class AuthController(
                     }
                 }
                 is OrangeFamilyAuthApi.LoginResult.Failure -> {
-                    state = AuthState.LoggedOut(result.message)
+                    state = AuthState.LoggedOut(result.message, result.secondFactorRequired)
                 }
             }
         }
@@ -72,33 +62,27 @@ class AuthController(
 
     fun logout(scope: CoroutineScope) {
         if (state is AuthState.LoggingOut) return
-        val token = sessionToken
         state = AuthState.LoggingOut
         scope.launch {
-            if (token != null) {
-                withContext(Dispatchers.IO) { runCatching { api.logout(token) } }
+            val closed = withContext(Dispatchers.IO) {
+                runCatching { AndroidSessionRestorer.logout(api, sessionStore) }.getOrDefault(false)
             }
-            clearSession()
+            state = if (closed) AuthState.LoggedOut() else AuthState.LogoutPending
         }
     }
 
-    private suspend fun safeCurrentUser(token: String): OrangeFamilyAuthApi.CurrentUserResult =
-        withContext(Dispatchers.IO) {
-            runCatching { api.currentUser(token) }
-                .getOrElse { OrangeFamilyAuthApi.CurrentUserResult.Failure(NETWORK_ERROR) }
-        }
-
     private suspend fun clearSession(message: String? = null) {
         withContext(Dispatchers.IO) { sessionStore.clear() }
-        sessionToken = null
         state = AuthState.LoggedOut(message)
     }
 
     sealed interface AuthState {
         data object Loading : AuthState
+        data object RestorePending : AuthState
+        data object LogoutPending : AuthState
         data object LoggingIn : AuthState
         data object LoggingOut : AuthState
-        data class LoggedOut(val error: String? = null) : AuthState
+        data class LoggedOut(val error: String? = null, val secondFactorRequired: Boolean = false) : AuthState
         data class Authenticated(val user: AuthUser) : AuthState
     }
 
