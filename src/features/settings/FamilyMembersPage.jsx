@@ -1,3 +1,4 @@
+import MemberTotpReset from "./MemberTotpReset.jsx";
 import { Fragment, useEffect, useState } from "react";
 import { IonBadge, IonIcon } from "@ionic/react";
 import {
@@ -549,6 +550,7 @@ export default function FamilyMembersPage() {
                             "—"
                           ) : (
                             <div className="of-family-row-actions">
+                              {item.role === "member" && item.auth_status === "active" && <MemberTotpReset member={item} />}
                               <button
                                 type="button"
                                 className="od-btn od-btn-secondary"

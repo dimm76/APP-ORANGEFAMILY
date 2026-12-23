@@ -207,8 +207,10 @@ function verify() {
     if (!fs.existsSync(`${androidDir}/${gradle}`)) {
       block('Gradle wrapper unavailable');
     }
-    runCompact('android-unit-tests', gradle, [':app:testDebugUnitTest', '--no-configuration-cache'], androidDir);
-    runCompact('android-assemble', gradle, [':app:assembleDebug', '--no-configuration-cache'], androidDir);
+    const command = process.platform === 'win32' ? gradle : 'sh';
+    const wrapperArgs = process.platform === 'win32' ? [] : [gradle];
+    runCompact('android-unit-tests', command, [...wrapperArgs, ':app:testDebugUnitTest', '--no-configuration-cache'], androidDir);
+    runCompact('android-assemble', command, [...wrapperArgs, ':app:assembleDebug', '--no-configuration-cache'], androidDir);
   }
   if (checks.includes('harness')) {
     runCompact('harness', npm, ['run', 'agent:test']);

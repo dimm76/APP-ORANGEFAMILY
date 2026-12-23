@@ -161,4 +161,6 @@
     <string name="cloud_album_error">No se pudieron cargar los álbumes.</string>
     <string name="cloud_library_title">Galería</string>
     <string name="cloud_albums_title">Álbumes</string>
+    <string name="login_forgot_password">He olvidado mi contraseña</string>
+    <string name="login_recovery_unavailable">La recuperación de contraseña no está configurada para este entorno.</string>
 </resources>

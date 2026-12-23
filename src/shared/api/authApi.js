@@ -34,19 +34,22 @@ export async function fetchAuthMe() {
  * @param {string} password
  * @returns {Promise<{ ok?: boolean, user?: object }>}
  */
-export async function postAuthLogin(email, password) {
+export async function postAuthLogin(email, password, secondFactor) {
   const normalized = String(email ?? "").trim().toLowerCase();
   const { ok, data } = await authRequest("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email: normalized, password }),
+    headers: { "X-OrangeFamily-Web": "1" },
+    body: JSON.stringify({ email: normalized, password, secondFactor }),
   });
 
   if (!ok) {
-    throw new Error(
+    const error = new Error(
       data && typeof data.message === "string"
         ? data.message
         : "No se pudo iniciar sesión."
     );
+    error.code = data?.code;
+    throw error;
   }
 
   return data;
@@ -55,6 +58,7 @@ export async function postAuthLogin(email, password) {
 export async function postAuthLogout() {
   const { data } = await authRequest("/api/auth/logout", {
     method: "POST",
+    headers: { "X-OrangeFamily-Web": "1" },
     body: JSON.stringify({}),
   });
   return data;
@@ -69,3 +73,32 @@ async function publicAuthPost(path, body) {
 export const postForgotPassword = (email) => publicAuthPost("/api/auth/forgot-password", { email: String(email || "").trim().toLowerCase() });
 export const postActivate = (token, password) => publicAuthPost("/api/auth/activate", { token, password });
 export const postResetPassword = (token, password) => publicAuthPost("/api/auth/reset-password", { token, password });
+export const postChangePassword = (currentPassword, newPassword) =>
+  publicAuthPost("/api/auth/change-password", { currentPassword, newPassword });
+
+export async function fetchTotp() {
+  const { ok, data } = await authRequest("/api/auth/totp");
+  if (!ok) throw new Error(data?.message || "No se pudo consultar la verificación en dos pasos.");
+  return data;
+}
+
+export const enrollTotp = password => publicAuthPost("/api/auth/totp/enroll", { password });
+export const confirmTotp = code => publicAuthPost("/api/auth/totp/confirm", { code });
+export const disableTotp = (password, code) => publicAuthPost("/api/auth/totp/disable", { password, code });
+export const issueEmergencyKey = (password, code) => publicAuthPost("/api/auth/owner-recovery/key", { password, code });
+export const startEmergencyRecovery = (email, password, key, ticket) =>
+  publicAuthPost("/api/auth/owner-recovery/start", { email, password, key, ticket });
+export const completeEmergencyRecovery = (email, password, ticket, code) =>
+  publicAuthPost("/api/auth/owner-recovery/complete", { email, password, ticket, code });
+
+export async function fetchSessions() {
+  const { ok, data } = await authRequest("/api/auth/sessions");
+  if (!ok) throw new Error(data?.message || "No se pudieron cargar las sesiones.");
+  return data.sessions;
+}
+
+export async function revokeSession({ kind, id }) {
+  const { ok, data } = await authRequest(`/api/auth/sessions/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!ok) throw new Error(data?.message || "No se pudo cerrar la sesión.");
+  return data;
+}
