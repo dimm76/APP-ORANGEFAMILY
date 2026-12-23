@@ -94,7 +94,6 @@ jobs:
 
           npm ci
           npm run build
-          rsync -a --delete dist/ "$frontend_path/"
 
           cd backend
           npm ci
@@ -104,6 +103,8 @@ jobs:
           sleep 5
           curl --fail --silent --show-error \
             http://127.0.0.1:4200/api/health
+
+          rsync -a --delete "$app_path/dist/" "$frontend_path/"
           REMOTE_SCRIPT
 
       - name: Remove SSH private key
